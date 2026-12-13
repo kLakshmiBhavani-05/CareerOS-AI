@@ -1,0 +1,66 @@
+[
+  {
+    "id": "EVAL-01",
+    "query": "AI software engineering internship working with LangGraph, RAG, and pgvector",
+    "expected_intent": "job_search",
+    "expected_tools": ["get_candidate_memory", "search_jobs"],
+    "relevant_external_ids": ["SYN-001", "SYN-005", "SYN-028", "SYN-020"],
+    "expect_insufficient_context": false
+  },
+  {
+    "id": "EVAL-02",
+    "query": "Junior Python backend API role with FastAPI, PostgreSQL, and Alembic migrations",
+    "expected_intent": "job_search",
+    "expected_tools": ["get_candidate_memory", "search_jobs"],
+    "relevant_external_ids": ["SYN-002", "SYN-016", "SYN-018", "SYN-030", "SYN-021"],
+    "expect_insufficient_context": false
+  },
+  {
+    "id": "EVAL-03",
+    "query": "Machine learning or NLP role building transformer embeddings and recommendation ranking",
+    "expected_intent": "job_search",
+    "expected_tools": ["get_candidate_memory", "search_jobs"],
+    "relevant_external_ids": ["SYN-003", "SYN-007", "SYN-011", "SYN-024"],
+    "expect_insufficient_context": false
+  },
+  {
+    "id": "EVAL-04",
+    "query": "Full-stack React JavaScript and Python FastAPI early career developer",
+    "expected_intent": "job_search",
+    "expected_tools": ["get_candidate_memory", "search_jobs"],
+    "relevant_external_ids": ["SYN-004", "SYN-013", "SYN-019", "SYN-023"],
+    "expect_insufficient_context": false
+  },
+  {
+    "id": "EVAL-05",
+    "query": "LLM evaluation engineer testing RAG groundedness and structured JSON validity",
+    "expected_intent": "job_search",
+    "expected_tools": ["get_candidate_memory", "search_jobs"],
+    "relevant_external_ids": ["SYN-012", "SYN-005", "SYN-022"],
+    "expect_insufficient_context": false
+  },
+  {
+    "id": "EVAL-06",
+    "query": "Recommend personalized roles matching my profile and skills",
+    "expected_intent": "recommendations",
+    "expected_tools": ["get_candidate_memory", "get_personalized_recommendations"],
+    "relevant_external_ids": ["SYN-001", "SYN-028", "SYN-002", "SYN-003"],
+    "expect_insufficient_context": false
+  },
+  {
+    "id": "EVAL-07",
+    "query": "Remote DevOps or Docker Compose CI/CD junior engineer",
+    "expected_intent": "job_search",
+    "expected_tools": ["get_candidate_memory", "search_jobs"],
+    "relevant_external_ids": ["SYN-014", "SYN-010", "SYN-021"],
+    "expect_insufficient_context": false
+  },
+  {
+    "id": "EVAL-08",
+    "query": "Astronaut lunar mining submarine nuclear reactor pilot in Antarctica",
+    "expected_intent": "job_search",
+    "expected_tools": ["get_candidate_memory", "search_jobs"],
+    "relevant_external_ids": [],
+    "expect_insufficient_context": true
+  }
+]
