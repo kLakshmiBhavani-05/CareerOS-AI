@@ -51,6 +51,15 @@ def ndcg_at_k(retrieved_ids: Sequence[str], relevant_ids: Set[str], k: int) -> f
     return dcg / idcg if idcg > 0.0 else 0.0
 
 
+def reciprocal_rank(retrieved_ids: Sequence[str], relevant_ids: Set[str]) -> float:
+    if not relevant_ids:
+        return 0.0
+    for rank, doc_id in enumerate(retrieved_ids, start=1):
+        if doc_id in relevant_ids:
+            return 1.0 / float(rank)
+    return 0.0
+
+
 def evaluate_retrieval_batch(
     results_per_query: Iterable[tuple[List[str], Set[str]]],
     k: int = 5,

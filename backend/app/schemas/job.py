@@ -62,7 +62,7 @@ class JobIngestionSummary(BaseModel):
 
 
 class SearchRequest(BaseModel):
-    query: str = Field(..., min_length=1, max_length=1000)
+    query: str = Field(..., min_length=0, max_length=1000)
     mode: str = Field(default="hybrid", pattern="^(semantic|keyword|hybrid)$")
     location: Optional[str] = None
     role: Optional[str] = None
@@ -70,6 +70,7 @@ class SearchRequest(BaseModel):
     experience_level: Optional[str] = Field(default=None, pattern="^(internship|entry_level|mid_level|senior)$")
     min_salary: Optional[int] = Field(default=None, ge=0)
     top_k: int = Field(default=10, ge=1, le=50)
+    fusion: str = Field(default="weighted", pattern="^(weighted|rrf)$")
 
 
 class SearchHit(BaseModel):

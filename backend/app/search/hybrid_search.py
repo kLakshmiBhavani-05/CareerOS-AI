@@ -98,6 +98,7 @@ def hybrid_search_jobs(
     min_salary: Optional[int] = None,
     top_k: int = 10,
     semantic_weight: float = 0.6,
+    fusion: str = "weighted",
 ) -> List[HybridHit]:
     """Execute semantic, keyword, or weighted hybrid retrieval with deduplication."""
     if not query_text or not query_text.strip():
@@ -153,7 +154,19 @@ def hybrid_search_jobs(
         elif mode == "keyword":
             combined = kw_score
         else:
-            combined = semantic_weight * sem_score + (1.0 - semantic_weight) * kw_score
+            if fusion == "rrf":
+                semantic_rank = semantic_map.keys()
+                keyword_rank = keyword_map.keys()
+                sem_position = list(semantic_rank).index(job_id_str) + 1 if job_id_str in semantic_rank else None
+                kw_position = list(keyword_rank).index(job_id_str) + 1 if job_id_str in keyword_rank else None
+                rrf_k = 60.0
+                combined = (
+                    (1.0 / (rrf_k + sem_position) if sem_position else 0.0)
+                    + (1.0 / (rrf_k + kw_position) if kw_position else 0.0)
+                )
+                combined = round(combined * 1000.0, 4)
+            else:
+                combined = semantic_weight * sem_score + (1.0 - semantic_weight) * kw_score
 
         hits.append(
             HybridHit(

@@ -45,7 +45,9 @@ class LLMClient:
                 if provider == "openai":
                     return self._call_openai(system_prompt, user_prompt, timeout)
             except Exception as exc:
-                logger.warning("LLM call failed (provider=%s, attempt=%d): %s", provider, attempt + 1, exc)
+                safe_error = str(exc).replace(self.settings.GEMINI_API_KEY, "[REDACTED]")
+                safe_error = safe_error.replace(self.settings.OPENAI_API_KEY, "[REDACTED]")
+                logger.warning("LLM call failed (provider=%s, attempt=%d): %s", provider, attempt + 1, safe_error)
         return None
 
     def _call_gemini(self, system_prompt: str, user_prompt: str, timeout: float) -> Optional[Dict[str, Any]]:

@@ -1,10 +1,53 @@
 """Tests for job ingestion, deduplication, embedding updates, and semantic/hybrid search."""
 
 import io
+import os
 
 from fastapi.testclient import TestClient
 
 from backend.tests.conftest import register_and_login
+from backend.app.search.embeddings import cosine_similarity, get_embedding_service
+from backend.app.search.embeddings import EmbeddingService
+from backend.app.config import get_settings
+
+
+def test_hash_embedding_contract_dimensions_normalization_and_similarity():
+    service = get_embedding_service()
+    vectors = service.embed_batch(
+        [
+            "Python FastAPI PostgreSQL backend engineer",
+            "Python FastAPI backend API developer",
+            "Astronaut lunar mining pilot",
+        ]
+    )
+    assert len(vectors) == 3
+    assert all(len(vector) == 384 for vector in vectors)
+    assert all(abs(sum(x * x for x in vector) - 1.0) < 1e-5 for vector in vectors)
+    assert cosine_similarity(vectors[0], vectors[1]) > cosine_similarity(vectors[0], vectors[2])
+
+
+def test_real_sentence_transformer_contract():
+    old_provider = os.environ.get("EMBEDDING_PROVIDER")
+    os.environ["EMBEDDING_PROVIDER"] = "sentence-transformers"
+    os.environ["EMBEDDING_MODEL_NAME"] = "sentence-transformers/all-MiniLM-L6-v2"
+    os.environ["EMBEDDING_ALLOW_FALLBACK"] = "false"
+    get_settings.cache_clear()
+    try:
+        service = EmbeddingService()
+        vectors = service.embed_batch(
+            ["Python FastAPI backend", "Python API backend", "Astronaut lunar mining"]
+        )
+        assert len(vectors[0]) == 384
+        assert all(abs(sum(x * x for x in vector) - 1.0) < 1e-5 for vector in vectors)
+        assert cosine_similarity(vectors[0], vectors[1]) > cosine_similarity(vectors[0], vectors[2])
+    finally:
+        if old_provider is None:
+            os.environ.pop("EMBEDDING_PROVIDER", None)
+        else:
+            os.environ["EMBEDDING_PROVIDER"] = old_provider
+        os.environ.pop("EMBEDDING_MODEL_NAME", None)
+        os.environ.pop("EMBEDDING_ALLOW_FALLBACK", None)
+        get_settings.cache_clear()
 
 
 def test_job_ingestion_deduplication_and_csv_upload(client: TestClient):

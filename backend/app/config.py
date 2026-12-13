@@ -40,6 +40,7 @@ class Settings(BaseSettings):
     EMBEDDING_PROVIDER: str = "sentence-transformers"  # or "tfidf-fallback"
     EMBEDDING_MODEL_NAME: str = "all-MiniLM-L6-v2"
     EMBEDDING_DIMENSION: int = 384
+    EMBEDDING_ALLOW_FALLBACK: bool = False
 
     # CORS
     CORS_ORIGINS: str = "http://localhost:5173,http://localhost:3000,http://127.0.0.1:5173"

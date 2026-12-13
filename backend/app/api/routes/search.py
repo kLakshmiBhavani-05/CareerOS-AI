@@ -25,6 +25,7 @@ def search_jobs(payload: SearchRequest, db: Session = Depends(get_db)):
         experience_level=payload.experience_level,
         min_salary=payload.min_salary,
         top_k=payload.top_k,
+        fusion=payload.fusion,
     )
     return SearchResponse(
         query=payload.query,

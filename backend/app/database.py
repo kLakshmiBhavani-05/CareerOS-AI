@@ -90,9 +90,12 @@ def create_db_engine(database_url: Optional[str] = None):
     settings = get_settings()
     url = database_url or settings.DATABASE_URL
     connect_args = {}
+    engine_kwargs: Dict[str, Any] = {"pool_pre_ping": True}
     if url.startswith("sqlite"):
         connect_args = {"check_same_thread": False}
-    eng = create_engine(url, connect_args=connect_args, pool_pre_ping=True)
+    else:
+        engine_kwargs.update({"pool_size": 10, "max_overflow": 20, "pool_timeout": 30})
+    eng = create_engine(url, connect_args=connect_args, **engine_kwargs)
 
     if url.startswith("sqlite"):
         @event.listens_for(eng, "connect")

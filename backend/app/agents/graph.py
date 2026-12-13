@@ -5,6 +5,9 @@ from __future__ import annotations
 import json
 import re
 import uuid
+import time
+import logging
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeoutError
 from typing import Any, Dict, List, Optional, TypedDict
 
 from langgraph.graph import END, START, StateGraph
@@ -26,6 +29,18 @@ from backend.app.rag.retriever import RetrievedJobContext, build_citations_from_
 from backend.app.schemas.agent import AgentToolCallRecord, StructuredAgentOutput
 from backend.app.schemas.job import RecommendationItem
 from backend.app.utils.text import KNOWN_TECH_SKILLS, SKILL_ALIASES
+from backend.app.config import get_settings
+
+
+def execute_with_timeout(func, *args, timeout_seconds: Optional[float] = None, **kwargs):
+    """Execute a graph tool with a bounded wall-clock timeout."""
+    timeout_seconds = timeout_seconds or float(get_settings().LLM_TIMEOUT_SECONDS)
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        future = executor.submit(func, *args, **kwargs)
+        try:
+            return future.result(timeout=timeout_seconds)
+        except FuturesTimeoutError:
+            raise TimeoutError(f"Tool exceeded {timeout_seconds:.1f}s timeout")
 
 
 class CareerAgentState(TypedDict, total=False):
@@ -42,6 +57,11 @@ class CareerAgentState(TypedDict, total=False):
     structured_output: StructuredAgentOutput
     reply_text: str
     provider: str
+    graph_trace: List[Dict[str, Any]]
+    tool_loop_count: int
+
+
+logger = logging.getLogger("careeros.agent.graph")
 
 
 def _deterministic_extract_intent_and_prefs(message: str, memory_summary: Dict[str, Any]) -> Dict[str, Any]:
@@ -155,13 +175,18 @@ def build_career_agent_graph(db: Session):
     """Compile a LangGraph StateGraph bound to the current request DB session."""
 
     def load_memory_node(state: CareerAgentState) -> Dict[str, Any]:
+        started = time.perf_counter()
         res = execute_get_memory_tool(db, state["user_id"])
+        trace = list(state.get("graph_trace", []))
+        trace.append({"node": "load_memory", "latency_ms": round((time.perf_counter() - started) * 1000, 2)})
         return {
             "memory_summary": res.data or {},
             "tool_results": [res],
+            "graph_trace": trace,
         }
 
     def extract_intent_node(state: CareerAgentState) -> Dict[str, Any]:
+        started = time.perf_counter()
         client = LLMClient()
         mem_summary = state.get("memory_summary", {})
         provider = client.active_provider
@@ -180,13 +205,17 @@ def build_career_agent_graph(db: Session):
             parsed = _deterministic_extract_intent_and_prefs(state["user_message"], mem_summary)
             provider = "mock-deterministic" if provider == "mock" else f"{provider}+fallback"
 
+        trace = list(state.get("graph_trace", []))
+        trace.append({"node": "extract_intent", "intent": str(parsed.get("intent", "job_search")), "provider": provider, "latency_ms": round((time.perf_counter() - started) * 1000, 2)})
         return {
             "extracted": parsed,
             "intent": str(parsed.get("intent", "job_search")),
             "provider": provider,
+            "graph_trace": trace,
         }
 
     def execute_tools_node(state: CareerAgentState) -> Dict[str, Any]:
+        started = time.perf_counter()
         user_id = state["user_id"]
         extracted = state.get("extracted", {})
         intent = state.get("intent", "job_search")
@@ -196,6 +225,7 @@ def build_career_agent_graph(db: Session):
         tool_results = list(state.get("tool_results", []))
         retrieved_contexts: List[RetrievedJobContext] = []
         recommendations: List[RecommendationItem] = []
+        loop_count = int(state.get("tool_loop_count", 0))
 
         # Step 1: If user stated new preferences/skills, persist them automatically
         has_new_prefs = any(
@@ -203,18 +233,28 @@ def build_career_agent_graph(db: Session):
             for k in ("skills", "roles", "locations", "remote_type", "experience_level", "min_salary")
         )
         if has_new_prefs and intent != "memory_delete":
-            pref_res = execute_update_preferences_tool(
-                db,
-                user_id,
-                {
-                    "skills": extracted.get("skills") or [],
-                    "roles": extracted.get("roles") or [],
-                    "locations": extracted.get("locations") or [],
-                    "remote_type": extracted.get("remote_type"),
-                    "experience_level": extracted.get("experience_level"),
-                    "min_salary": extracted.get("min_salary"),
-                },
-            )
+            try:
+                pref_res = execute_with_timeout(
+                    execute_update_preferences_tool,
+                    db,
+                    user_id,
+                    {
+                        "skills": extracted.get("skills") or [],
+                        "roles": extracted.get("roles") or [],
+                        "locations": extracted.get("locations") or [],
+                        "remote_type": extracted.get("remote_type"),
+                        "experience_level": extracted.get("experience_level"),
+                        "min_salary": extracted.get("min_salary"),
+                    },
+                    timeout_seconds=5.0,
+                )
+            except TimeoutError as exc:
+                pref_res = ToolExecutionResult(
+                    tool_name="update_preferences_memory",
+                    arguments={},
+                    success=False,
+                    summary=str(exc),
+                )
             tool_results.append(pref_res)
             # Refresh memory summary after persistence
             mem_res = execute_get_memory_tool(db, user_id)
@@ -236,11 +276,21 @@ def build_career_agent_graph(db: Session):
             tool_results.append(save_res)
 
         elif intent == "recommendations":
-            rec_res = execute_recommend_jobs_tool(
-                db,
-                user_id,
-                {"query_context": state["user_message"], "top_k": top_k},
-            )
+            try:
+                rec_res = execute_with_timeout(
+                    execute_recommend_jobs_tool,
+                    db,
+                    user_id,
+                    {"query_context": state["user_message"], "top_k": top_k},
+                    timeout_seconds=5.0,
+                )
+            except TimeoutError as exc:
+                rec_res = ToolExecutionResult(
+                    tool_name="get_personalized_recommendations",
+                    arguments={},
+                    success=False,
+                    summary=str(exc),
+                )
             tool_results.append(rec_res)
             recommendations = rec_res.data or []
             # Convert recommended jobs into RetrievedJobContext for grounded citation
@@ -265,50 +315,93 @@ def build_career_agent_graph(db: Session):
             rem_filter = extracted.get("remote_type") or None
             sal_filter = extracted.get("min_salary") or None
 
-            search_res = execute_search_jobs_tool(
-                db,
-                {
-                    "query": extracted.get("search_query") or state["user_message"],
-                    "location": loc_filter,
-                    "remote_type": rem_filter,
-                    "experience_level": exp_filter,
-                    "min_salary": sal_filter,
-                    "top_k": top_k,
-                },
-            )
+            try:
+                search_res = execute_with_timeout(
+                    execute_search_jobs_tool,
+                    db,
+                    {
+                        "query": extracted.get("search_query") or state["user_message"],
+                        "location": loc_filter,
+                        "remote_type": rem_filter,
+                        "experience_level": exp_filter,
+                        "min_salary": sal_filter,
+                        "top_k": top_k,
+                    },
+                    timeout_seconds=5.0,
+                )
+            except TimeoutError as exc:
+                search_res = ToolExecutionResult(
+                    tool_name="search_jobs",
+                    arguments={},
+                    success=False,
+                    summary=str(exc),
+                    data=[],
+                )
             tool_results.append(search_res)
             retrieved_contexts = search_res.data or []
 
             # Multi-step enrichment: if filters yielded 0 hits, retry unfiltered semantic search
             if not retrieved_contexts and (loc_filter or exp_filter or rem_filter or sal_filter):
-                fallback_res = execute_search_jobs_tool(
-                    db,
-                    {
-                        "query": extracted.get("search_query") or state["user_message"],
-                        "top_k": top_k,
-                    },
-                )
+                loop_count += 1
+                try:
+                    fallback_res = execute_with_timeout(
+                        execute_search_jobs_tool,
+                        db,
+                        {
+                            "query": extracted.get("search_query") or state["user_message"],
+                            "top_k": top_k,
+                        },
+                        timeout_seconds=5.0,
+                    )
+                except TimeoutError as exc:
+                    fallback_res = ToolExecutionResult(
+                        tool_name="search_jobs",
+                        arguments={},
+                        success=False,
+                        summary=str(exc),
+                        data=[],
+                    )
                 tool_results.append(fallback_res)
                 retrieved_contexts = fallback_res.data or []
 
             # Also compute personalized ranking if user asked for jobs
             if retrieved_contexts:
-                rec_res = execute_recommend_jobs_tool(
-                    db,
-                    user_id,
-                    {"query_context": state["user_message"], "top_k": min(top_k, 5)},
-                )
+                try:
+                    rec_res = execute_with_timeout(
+                        execute_recommend_jobs_tool,
+                        db,
+                        user_id,
+                        {"query_context": state["user_message"], "top_k": min(top_k, 5)},
+                        timeout_seconds=5.0,
+                    )
+                except TimeoutError as exc:
+                    rec_res = ToolExecutionResult(
+                        tool_name="get_personalized_recommendations",
+                        arguments={},
+                        success=False,
+                        summary=str(exc),
+                    )
                 tool_results.append(rec_res)
                 recommendations = rec_res.data or []
 
+        trace = list(state.get("graph_trace", []))
+        trace.append({
+            "node": "execute_tools",
+            "tool_loop_count": loop_count,
+            "tool_names": [r.tool_name for r in tool_results],
+            "latency_ms": round((time.perf_counter() - started) * 1000, 2),
+        })
         return {
             "memory_summary": mem_summary,
             "tool_results": tool_results,
             "retrieved_contexts": retrieved_contexts,
             "recommendations": recommendations,
+            "tool_loop_count": loop_count,
+            "graph_trace": trace,
         }
 
     def synthesize_response_node(state: CareerAgentState) -> Dict[str, Any]:
+        started = time.perf_counter()
         intent = state.get("intent", "job_search")
         mem = state.get("memory_summary", {})
         extracted = state.get("extracted", {})
@@ -410,9 +503,12 @@ def build_career_agent_graph(db: Session):
                 if isinstance(llm_refined.get("next_steps"), list):
                     structured.next_steps = [str(s) for s in llm_refined["next_steps"][:5]]
 
+        trace = list(state.get("graph_trace", []))
+        trace.append({"node": "synthesize_response", "latency_ms": round((time.perf_counter() - started) * 1000, 2)})
         return {
             "structured_output": structured,
             "reply_text": reply_text,
+            "graph_trace": trace,
         }
 
     workflow = StateGraph(CareerAgentState)
@@ -423,7 +519,28 @@ def build_career_agent_graph(db: Session):
 
     workflow.add_edge(START, "load_memory")
     workflow.add_edge("load_memory", "extract_intent")
-    workflow.add_edge("extract_intent", "execute_tools")
+
+    def route_after_intent(state: CareerAgentState) -> str:
+        """Deterministic routing guard while preserving the four-stage workflow."""
+        intent = str(state.get("intent", "job_search"))
+        if intent not in {
+            "job_search",
+            "career_qa",
+            "update_preferences",
+            "memory_recall",
+            "memory_delete",
+            "save_job",
+            "recommendations",
+        }:
+            logger.warning("Unknown agent intent routed safely to job_search: %s", intent)
+            state["intent"] = "job_search"
+        return "execute_tools"
+
+    workflow.add_conditional_edges(
+        "extract_intent",
+        route_after_intent,
+        {"execute_tools": "execute_tools"},
+    )
     workflow.add_edge("execute_tools", "synthesize_response")
     workflow.add_edge("synthesize_response", END)
 

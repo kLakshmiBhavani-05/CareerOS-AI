@@ -4,7 +4,8 @@ from __future__ import annotations
 
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import text
 
@@ -70,6 +71,15 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+
+@app.exception_handler(Exception)
+async def unhandled_exception_handler(_request: Request, exc: Exception):
+    logger.exception("Unhandled application exception")
+    return JSONResponse(
+        status_code=500,
+        content={"detail": "An internal server error occurred."},
+    )
+
 prefix = settings.API_V1_PREFIX
 app.include_router(auth.router, prefix=prefix)
 app.include_router(profiles.router, prefix=prefix)
@@ -107,4 +117,28 @@ def health_check():
         "active_jobs": job_count,
         "llm_provider": LLMClient().active_provider,
         "embedding_model": get_embedding_service().model_label,
+        "embedding": get_embedding_service().health,
     }
+
+
+@app.get("/ready", tags=["Health"])
+@app.get(f"{prefix}/ready", tags=["Health"])
+def readiness_check():
+    try:
+        db = SessionLocal()
+        db.execute(text("SELECT 1"))
+        db.close()
+        return {
+            "status": "ready",
+            "database": "ready",
+            "embedding": get_embedding_service().health,
+        }
+    except Exception as exc:
+        logger.error("Readiness database check failed: %s", exc)
+        return JSONResponse(
+            status_code=503,
+            content={
+                "status": "not_ready",
+                "database": "unavailable",
+            },
+        )

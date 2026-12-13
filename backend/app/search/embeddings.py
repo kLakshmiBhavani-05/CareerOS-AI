@@ -44,6 +44,7 @@ class EmbeddingService:
         self._model = None
         self._model_failed = False
         self._active_provider: Optional[str] = None
+        self._fallback_error: Optional[str] = None
         # Fixed 384-dim projection buckets for deterministic hashed embeddings
         self._dim = get_settings().EMBEDDING_DIMENSION
 
@@ -60,17 +61,32 @@ class EmbeddingService:
             try:
                 from sentence_transformers import SentenceTransformer
 
-                logger.info("Loading SentenceTransformer model: %s", settings.EMBEDDING_MODEL_NAME)
+                logger.info(
+                    "Loading SentenceTransformer model: %s",
+                    settings.EMBEDDING_MODEL_NAME,
+                )
                 self._model = SentenceTransformer(settings.EMBEDDING_MODEL_NAME)
+                if getattr(self._model, "get_sentence_embedding_dimension", lambda: self._dim)() != self._dim:
+                    raise RuntimeError(
+                        f"SentenceTransformer dimension is not exactly {self._dim}"
+                    )
                 self._active_provider = f"sentence-transformers:{settings.EMBEDDING_MODEL_NAME}"
+                logger.info("Active embedding backend: %s", self._active_provider)
                 return self._model
             except Exception as exc:
-                logger.warning(
-                    "Could not load SentenceTransformer (%s); falling back to deterministic semantic hashing: %s",
-                    settings.EMBEDDING_MODEL_NAME,
-                    exc,
-                )
                 self._model_failed = True
+                self._fallback_error = str(exc)
+                if not settings.EMBEDDING_ALLOW_FALLBACK:
+                    logger.error(
+                        "SentenceTransformer unavailable and hash fallback is disabled: %s",
+                        exc,
+                    )
+                else:
+                    logger.warning(
+                        "Could not load SentenceTransformer (%s); using explicit hash fallback: %s",
+                        settings.EMBEDDING_MODEL_NAME,
+                        exc,
+                    )
                 return None
 
     @property
@@ -81,6 +97,18 @@ class EmbeddingService:
         if settings.EMBEDDING_PROVIDER == "sentence-transformers" and not self._model_failed:
             return f"sentence-transformers:{settings.EMBEDDING_MODEL_NAME}"
         return "deterministic-semantic-hash-384"
+
+    @property
+    def health(self) -> Dict[str, object]:
+        settings = get_settings()
+        return {
+            "provider": self.model_label,
+            "configured_provider": settings.EMBEDDING_PROVIDER,
+            "model_name": settings.EMBEDDING_MODEL_NAME,
+            "dimension": self._dim,
+            "fallback_allowed": settings.EMBEDDING_ALLOW_FALLBACK,
+            "fallback_error": self._fallback_error,
+        }
 
     def _deterministic_embed(self, text: str) -> List[float]:
         """Generate a normalized 384-d semantic feature vector using token, synonym, and char n-gram hashing."""
@@ -130,7 +158,21 @@ class EmbeddingService:
         model = self._load_sentence_transformer()
         if model is not None:
             embedding = model.encode(text or "", normalize_embeddings=True)
-            return [float(x) for x in embedding.tolist()]
+            vector = [float(x) for x in embedding.tolist()]
+        else:
+            settings = get_settings()
+            if settings.EMBEDDING_PROVIDER == "sentence-transformers" and not settings.EMBEDDING_ALLOW_FALLBACK:
+                raise RuntimeError(
+                    f"SentenceTransformer model '{settings.EMBEDDING_MODEL_NAME}' is unavailable: "
+                    f"{self._fallback_error}"
+                )
+            vector = self._deterministic_embed(text)
+        if len(vector) != self._dim:
+            raise RuntimeError(f"Embedding dimension mismatch: expected {self._dim}, got {len(vector)}")
+        norm = float(np.linalg.norm(np.asarray(vector, dtype=np.float32)))
+        if norm == 0:
+            raise RuntimeError("Embedding returned a zero vector")
+        return [float(x) for x in np.asarray(vector, dtype=np.float32) / norm]
         return self._deterministic_embed(text)
 
     def embed_batch(self, texts: List[str]) -> List[List[float]]:
@@ -139,8 +181,25 @@ class EmbeddingService:
         model = self._load_sentence_transformer()
         if model is not None:
             embeddings = model.encode(texts, normalize_embeddings=True)
-            return [[float(x) for x in row.tolist()] for row in embeddings]
-        return [self._deterministic_embed(t) for t in texts]
+            vectors = [[float(x) for x in row.tolist()] for row in embeddings]
+        else:
+            settings = get_settings()
+            if settings.EMBEDDING_PROVIDER == "sentence-transformers" and not settings.EMBEDDING_ALLOW_FALLBACK:
+                raise RuntimeError(
+                    f"SentenceTransformer model '{settings.EMBEDDING_MODEL_NAME}' is unavailable: "
+                    f"{self._fallback_error}"
+                )
+            vectors = [self._deterministic_embed(t) for t in texts]
+        normalized: List[List[float]] = []
+        for vector in vectors:
+            if len(vector) != self._dim:
+                raise RuntimeError(f"Embedding dimension mismatch: expected {self._dim}, got {len(vector)}")
+            arr = np.asarray(vector, dtype=np.float32)
+            norm = float(np.linalg.norm(arr))
+            if norm == 0:
+                raise RuntimeError("Embedding returned a zero vector")
+            normalized.append([float(x) for x in arr / norm])
+        return normalized
 
 
 _embedding_service: Optional[EmbeddingService] = None
